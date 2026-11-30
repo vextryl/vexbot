@@ -5,25 +5,51 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   test:
-    name: Test and build
-    runs-on: ubuntu-latest
+    name: Test and build (linux/amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Build the test image
+      - name: Check Go version pins
+        shell: bash
+        run: |
+          version=$(awk '$1 == "go" {print $2}' go.mod)
+          grep -Fx "FROM golang:${version}-trixie AS build" Dockerfile
+
+      - name: Build the CGO test image
         run: docker build --target build --tag vexbot:ci .
 
       - name: Run Go checks
-        run: >-
-          docker run --rm --network none vexbot:ci sh -ec
-          'go test ./... && go vet ./... && test -z "$(gofmt -l main.go internal)"'
+        run: |
+          docker run --rm --network none vexbot:ci sh -ec '
+            go mod verify
+            go test -mod=readonly ./...
+            go vet -mod=readonly ./...
+            unformatted=$(gofmt -l main.go internal)
+            if [ -n "$unformatted" ]; then
+              printf "%s\n" "$unformatted" >&2
+              exit 1
+            fi
+          '
 
       - name: Build the runtime image
         run: docker build --tag vexbot:ci-runtime .
+
+      - name: Smoke-test the runtime image without credentials
+        shell: bash
+        run: |
+          output=$(docker run --rm --network none vexbot:ci-runtime 2>&1)
+          printf '%s\n' "$output"
+          grep -F 'DISCORD_TOKEN must be set' <<< "$output"

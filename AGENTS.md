@@ -5,7 +5,7 @@
 - The Go module is `github.com/vextryl/vexbot`; `main.go` is thin and `internal/app` is the composition root.
 - Organize production code by focused domain/integration packages under `internal/`; keep Discord-specific code under `internal/discord` and avoid leaking it into core recording/transcription packages.
 - Keep tests beside the code they cover as `*_test.go`, use the same package where practical, and retain the existing table-free, behavior-focused test style.
-- CI runs `go test ./...`, `go vet ./...`, formatting checks, and Docker builds. Deployment builds and tests an image, then replaces the single VexHub container over SSH.
+- CI runs Go tests, vet, formatting checks, and Docker builds. Published releases produce versioned images in GHCR. An authorized VM104 operator selects a digest and updates the existing Docker Compose service. See [the deployment runbook](docs/deployment.md).
 - Existing commit history uses Conventional Commit prefixes such as `feat:`, `fix:`, `refactor:`, `docs:`, `ci:`, `build:`, and `style:`.
 
 ## Required working preferences

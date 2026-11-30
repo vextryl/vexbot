@@ -1,0 +1,118 @@
+name: Publish release image
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ghcr-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Validate release
+    if: github.repository == 'vextryl/vexbot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Check out the release commit and branch history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the tag, commit and release type
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)'
+          version="v$number\.$number\.$number"
+          if (( ${#RELEASE_TAG} > 128 )) ||
+            ! { [[ "$PRERELEASE" == false && "$RELEASE_TAG" =~ ^$version$ ]] ||
+                [[ "$PRERELEASE" == true && "$RELEASE_TAG" =~ ^$version-rc[1-9][0-9]*$ ]]; }; then
+            echo 'Use vMAJOR.MINOR.PATCH for a release or vMAJOR.MINOR.PATCH-rcN for a prerelease.' >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]] ||
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$GITHUB_SHA" ]] ||
+            ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo 'The release tag must point to the event commit on main.' >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: release
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish to GHCR
+    needs: [release, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/vextryl/vexbot
+      VERSION: ${{ needs.release.outputs.tag }}
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check tag availability and authenticate to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          repository=${IMAGE#ghcr.io/}
+          registry_token=$(curl -fsS --user "$GITHUB_ACTOR:$GHCR_TOKEN" --get \
+            --data-urlencode 'service=ghcr.io' \
+            --data-urlencode "scope=repository:$repository:pull,push" \
+            https://ghcr.io/token | jq -er '.token | select(length > 0)')
+          printf '::add-mask::%s\n' "$registry_token"
+          accept='application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json'
+          accept+=', application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json'
+          status=$(curl -sS --head --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $registry_token" --header "Accept: $accept" \
+            "https://ghcr.io/v2/$repository/manifests/$VERSION")
+          case "$status" in
+            404) ;;
+            200) echo "Image $IMAGE:$VERSION already exists. Use its digest or a new release version." >&2; exit 1 ;;
+            *) echo "GHCR could not verify tag availability (HTTP $status)." >&2; exit 1 ;;
+          esac
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish the versioned image
+        shell: bash
+        run: |
+          metadata="$RUNNER_TEMP/vexbot-image.json"
+          docker buildx build --platform linux/amd64 --push \
+            --tag "$IMAGE:$VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --metadata-file "$metadata" .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          {
+            printf '## Published VexBot image\n\n'
+            printf -- '- Version %s:%s\n' "$IMAGE" "$VERSION"
+            printf -- '- Deploy by digest %s@%s\n' "$IMAGE" "$digest"
+            printf -- '- Source commit %s\n' "$GITHUB_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove registry credentials
+        if: always()
+        run: docker logout ghcr.io

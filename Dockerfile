@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # Keep both stages on Trixie so their native library versions are compatible.
-FROM golang:1.27.1-trixie AS build
+FROM golang:1.27.4-trixie AS build
+ENV GOTOOLCHAIN=local
 
 WORKDIR /src
 
@@ -40,7 +41,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . ./
-RUN CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o /out/vexbot .
+RUN CGO_ENABLED=1 go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/vexbot .
 
 FROM debian:trixie-slim AS runtime
 
