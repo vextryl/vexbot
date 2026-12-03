@@ -24,8 +24,9 @@ VexBot registers four guild commands:
 
 - `/ping` checks that the bot is responding.
 - `/join` joins the caller's current voice channel and begins recording.
-- `/stop` stops the recording, leaves the channel, and begins local
-  transcription when Whisper is configured.
+- `/stop` opens **Finish Recording** for the recording owner. Submit the form
+  to stop, leave voice, and start local transcription when Whisper is configured.
+  Dismissing the form leaves the recording running.
 - `/status` reports whether VexBot is connecting or recording in the server.
 
 ## Releases and deployment

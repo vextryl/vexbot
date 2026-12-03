@@ -9,12 +9,8 @@ import (
 	"github.com/disgoorg/disgo/bot"
 	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/disgo/events"
-	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/disgo/voice"
-	"github.com/disgoorg/snowflake/v2"
 	"github.com/vextryl/vexbot/internal/dave"
-	"github.com/vextryl/vexbot/internal/discord/delivery"
-	"github.com/vextryl/vexbot/internal/discord/member"
 	discordvoice "github.com/vextryl/vexbot/internal/discord/voice"
 	"github.com/vextryl/vexbot/internal/recording"
 	"github.com/vextryl/vexbot/internal/session"
@@ -29,7 +25,7 @@ func HandleApplicationCommandInteraction(
 	voiceManager voice.Manager,
 	sessions *session.Manager,
 	retentionCount int,
-	uploadLimit int64,
+	modals *Modals,
 	failures *dave.DecryptFailureCounter,
 	logger *slog.Logger,
 ) {
@@ -41,7 +37,7 @@ func HandleApplicationCommandInteraction(
 		handleJoin(ctx, event, client, voiceManager, sessions, retentionCount, failures, logger)
 
 	case "stop":
-		handleStop(ctx, event, client, sessions, uploadLimit, failures, logger)
+		handleStop(event, sessions, modals, logger)
 
 	case "status":
 		handleStatus(event, sessions, logger)
@@ -216,88 +212,6 @@ func handleJoin(
 			)
 		}
 	}()
-}
-
-func handleStop(ctx context.Context, event *events.ApplicationCommandInteractionCreate, client *bot.Client, sessions *session.Manager, uploadLimit int64, failures *dave.DecryptFailureCounter, logger *slog.Logger) {
-	guildID := event.GuildID()
-	if guildID == nil {
-		_ = event.CreateMessage(discord.MessageCreate{
-			Content: "This command can only be used in a server.",
-		})
-		return
-	}
-
-	stoppedRecording, err := sessions.Stop(context.Background(), *guildID, event.User().ID)
-	if err != nil {
-		logError(logger, "stopping recording",
-			"err", err,
-			slog.String("guild_id", guildID.String()),
-			slog.String("user_id", event.User().ID.String()),
-		)
-		_ = event.CreateMessage(discord.MessageCreate{
-			Content: "Unable to stop recording: " + err.Error(),
-		})
-		return
-	}
-	displayNames, lookupFailures := member.ResolveDisplayNames(ctx, client.Caches, func(ctx context.Context, guildID, userID snowflake.ID) (*discord.Member, error) {
-		return client.Rest.GetMember(guildID, userID, rest.WithCtx(ctx))
-	}, *guildID, stoppedRecording.Files)
-	stoppedRecording.DisplayNames = displayNames
-	for _, failure := range lookupFailures {
-		if logger != nil {
-			logger.Warn("resolving recording participant",
-				"err", failure.Err,
-				slog.String("guild_id", guildID.String()),
-				slog.String("user_id", failure.UserID.String()),
-			)
-		}
-	}
-	if channel, ok := client.Caches.Channel(stoppedRecording.VoiceChannelID); ok {
-		stoppedRecording.TranscriptMetadata.VoiceChannel = channel.Name()
-	}
-	stoppedRecording.TranscriptMetadata.Participants = member.TranscriptParticipantNames(stoppedRecording.Files, stoppedRecording.DisplayNames)
-	if renamedFiles, err := recording.RenameFiles(stoppedRecording.Files, stoppedRecording.DisplayNames); err != nil {
-		logError(logger, "renaming recording files",
-			"err", err,
-			slog.String("guild_id", guildID.String()),
-			slog.String("directory", stoppedRecording.Directory),
-		)
-	} else {
-		stoppedRecording.Files = renamedFiles
-	}
-
-	if logger != nil {
-		logger.Info("recording stopped",
-			slog.String("guild_id", guildID.String()),
-			slog.String("user_id", event.User().ID.String()),
-			slog.String("directory", stoppedRecording.Directory),
-		)
-	}
-	dave.LogRecordingSummary(logger, failures, *guildID, stoppedRecording.Directory)
-	message := "Recording stopped and I left <#" + stoppedRecording.VoiceChannelID.String() + ">."
-	var transcriptionJob session.TranscriptionJob
-	transcriptionStarted := false
-	if job, started := sessions.StartTranscription(stoppedRecording); started {
-		transcriptionJob = job
-		transcriptionStarted = true
-		message += " Local transcription has started."
-	} else {
-		message += " Local transcription is not configured."
-	}
-	_ = event.CreateMessage(discord.MessageCreate{
-		Content: message,
-	})
-	if transcriptionStarted {
-		delivery.StartTranscriptDelivery(
-			transcriptionJob,
-			*guildID,
-			stoppedRecording.TranscriptChannelID,
-			event.User().ID,
-			delivery.NewTranscriptStatus(client.Rest, uploadLimit),
-			delivery.NewUploader(client.Rest, uploadLimit),
-			logger,
-		)
-	}
 }
 
 func logError(logger *slog.Logger, message string, args ...any) {

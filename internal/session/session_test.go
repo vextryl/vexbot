@@ -205,3 +205,37 @@ func (s *testRecordingSink) Close() error {
 func (s *testRecordingSink) Directory() string { return s.directory }
 
 func (s *testRecordingSink) Files() []wav.File { return s.files }
+
+func TestClaimStopRejectsStaleAndConcurrentSubmissions(t *testing.T) {
+	manager := NewManager(nil, nil)
+	recorder := &testRecordingSink{directory: "recordings/current"}
+	active := &Session{guildID: 1, ownerID: 2, recorder: recorder, buffer: audio.NewSegmentBuffer(recorder, nil)}
+	manager.Start(active)
+	if _, err := manager.ClaimStop(1, 2, &Session{guildID: 1, ownerID: 2}); err == nil {
+		t.Fatal("stale submission claimed the current recording")
+	}
+	if _, err := manager.ClaimStop(1, 3, active); err == nil {
+		t.Fatal("non-owner claimed the recording")
+	}
+
+	const attempts = 16
+	claims := make(chan func(context.Context) (StoppedRecording, error), attempts)
+	for range attempts {
+		go func() {
+			finish, _ := manager.ClaimStop(1, 2, active)
+			claims <- finish
+		}()
+	}
+	var winners int
+	for range attempts {
+		if finish := <-claims; finish != nil {
+			winners++
+			if _, err := finish(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if winners != 1 || !recorder.closed {
+		t.Fatalf("got %d claims with recording closed = %v", winners, recorder.closed)
+	}
+}

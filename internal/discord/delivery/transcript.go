@@ -10,9 +10,19 @@ import (
 
 type transcriptUploader interface {
 	Upload(snowflake.ID, snowflake.ID, Attachment, string) error
+	Notify(snowflake.ID, snowflake.ID, string) error
 }
 
-const transcriptAttachmentName = "transcript.txt"
+const (
+	transcriptAttachmentName = "transcript.txt"
+	transcriptUploadFailure  = "Could not upload the transcript. Ask the bot operator to check the attachment limit and channel permissions."
+)
+
+// TranscriptCallbacks run after the upload attempt and when all delivery work ends.
+type TranscriptCallbacks struct {
+	AfterTranscript func(path string)
+	Done            func()
+}
 
 // StartTranscriptDelivery presents progress for one local transcription and
 // delivers its completed transcript to Discord.
@@ -22,8 +32,9 @@ func StartTranscriptDelivery(
 	status *TranscriptStatus,
 	uploader *Uploader,
 	logger *slog.Logger,
+	callbacks TranscriptCallbacks,
 ) {
-	deliverTranscript(job, guildID, channelID, recipientID, status, uploader, logger)
+	deliverTranscript(job, guildID, channelID, recipientID, status, uploader, logger, callbacks)
 }
 
 // deliverTranscript uses a normal status message for transcription progress
@@ -35,15 +46,19 @@ func deliverTranscript(
 	status transcriptDeliveryStatus,
 	uploader transcriptUploader,
 	logger *slog.Logger,
+	callbacks TranscriptCallbacks,
 ) {
 	activeStatus, created := createTranscriptProgressStatus(guildID, channelID, status, logger)
 	if !created {
-		uploadCompletedTranscript(job.Completion, guildID, channelID, recipientID, uploader, logger)
+		uploadCompletedTranscript(job.Completion, guildID, channelID, recipientID, uploader, logger, callbacks)
 		return
 	}
 	activeStatus.recipientID = recipientID
 
 	go func() {
+		if callbacks.Done != nil {
+			defer callbacks.Done()
+		}
 		result, receivedResult := waitForTranscriptionResult(job, activeStatus)
 		if !receivedResult {
 			logError(logger, "transcription completed without a result",
@@ -70,6 +85,9 @@ func deliverTranscript(
 				Percent: 100,
 			})
 		}
+		if callbacks.AfterTranscript != nil {
+			defer callbacks.AfterTranscript(result.TranscriptPath)
+		}
 		attachment := transcriptAttachment(result.TranscriptPath)
 		if err := status.Complete(channelID, activeStatus.messageID, recipientID, attachment, transcriptCompletionMessage(recipientID, result.LineCount)); err != nil {
 			phase := "delivery_failed"
@@ -77,7 +95,9 @@ func deliverTranscript(
 				phase = "attachment_too_large"
 			}
 			logTranscriptDeliveryFailure(logger, err, guildID, channelID, attachment.Path)
-			activeStatus.update(TranscriptStatusUpdate{Phase: phase, Percent: 100, RecipientID: recipientID})
+			if !activeStatus.update(TranscriptStatusUpdate{Phase: phase, Percent: 100, RecipientID: recipientID}) {
+				reportTranscriptProblem(uploader, channelID, recipientID, transcriptUploadFailure, logger)
+			}
 			return
 		}
 
@@ -124,8 +144,12 @@ func uploadCompletedTranscript(
 	guildID, channelID, recipientID snowflake.ID,
 	uploader transcriptUploader,
 	logger *slog.Logger,
+	callbacks TranscriptCallbacks,
 ) {
 	go func() {
+		if callbacks.Done != nil {
+			defer callbacks.Done()
+		}
 		result, ok := <-completion
 		if !ok {
 			logError(logger, "transcription completed without a result",
@@ -135,6 +159,7 @@ func uploadCompletedTranscript(
 			return
 		}
 		if result.Err != nil {
+			reportTranscriptProblem(uploader, channelID, recipientID, "Local transcription failed. Ask the bot operator to check the logs.", logger)
 			logError(logger, "local transcription failed",
 				"err", result.Err,
 				slog.String("guild_id", guildID.String()),
@@ -143,9 +168,13 @@ func uploadCompletedTranscript(
 			return
 		}
 
+		if callbacks.AfterTranscript != nil {
+			defer callbacks.AfterTranscript(result.TranscriptPath)
+		}
 		attachment := transcriptAttachment(result.TranscriptPath)
 		if err := uploader.Upload(channelID, recipientID, attachment, transcriptReadyMessage(recipientID, result.LineCount)); err != nil {
 			logTranscriptDeliveryFailure(logger, err, guildID, channelID, attachment.Path)
+			reportTranscriptProblem(uploader, channelID, recipientID, transcriptUploadFailure, logger)
 			return
 		}
 
@@ -195,5 +224,11 @@ func logTranscriptDeliveryFailure(logger *slog.Logger, err error, guildID, chann
 func logError(logger *slog.Logger, message string, args ...any) {
 	if logger != nil {
 		logger.Error(message, args...)
+	}
+}
+
+func reportTranscriptProblem(uploader transcriptUploader, channelID, recipientID snowflake.ID, content string, logger *slog.Logger) {
+	if err := uploader.Notify(channelID, recipientID, content); err != nil {
+		logError(logger, "reporting transcript status to Discord", "channel_id", channelID, "err", err)
 	}
 }

@@ -61,3 +61,11 @@ func (u *Uploader) Upload(channelID, recipientID snowflake.ID, attachment Attach
 
 	return nil
 }
+
+// Notify sends a normal bot message to the recording's delivery channel.
+func (u *Uploader) Notify(channelID, recipientID snowflake.ID, content string) error {
+	return u.sender.CreateMessage(channelID, discord.MessageCreate{
+		Content:         terminalRecipientMessage(recipientID, content),
+		AllowedMentions: allowedRecipientMention(recipientID),
+	})
+}

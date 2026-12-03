@@ -68,27 +68,24 @@ func (m *Manager) StartTranscription(recording StoppedRecording) (TranscriptionJ
 
 	progress := make(chan TranscriptionProgress, 32)
 	completion := make(chan TranscriptionResult, 1)
-	m.mu.Lock()
-	m.transcribing[recording.Directory] = struct{}{}
-	m.mu.Unlock()
+	release := m.ProtectDirectory(recording.Directory)
 	publishProgress := func(update TranscriptionProgress) {
 		select {
 		case progress <- update:
 			return
 		default:
 		}
-		<-progress
+		select {
+		case <-progress:
+		default:
+		}
 		progress <- update
 	}
 
 	go func() {
 		defer close(progress)
 		defer close(completion)
-		defer func() {
-			m.mu.Lock()
-			delete(m.transcribing, recording.Directory)
-			m.mu.Unlock()
-		}()
+		defer release()
 
 		publishProgress(TranscriptionProgress{Phase: TranscriptionPhasePreparing})
 		results, err := m.transcribeRecording(recording, publishProgress)

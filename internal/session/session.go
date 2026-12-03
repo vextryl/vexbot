@@ -86,10 +86,10 @@ func (s *Session) Stop(ctx context.Context) error {
 	s.stopped = true
 	s.mu.Unlock()
 
+	s.buffer.Close()
 	if s.conn != nil {
 		s.conn.Close(ctx)
 	}
-	s.buffer.Close()
 	if err := s.recorder.Close(); err != nil {
 		return fmt.Errorf("close recording: %w", err)
 	}
@@ -118,11 +118,13 @@ func (s *Session) Abort() error {
 type Manager struct {
 	mu           sync.Mutex
 	sessions     map[snowflake.ID]*Session
+	stopping     map[snowflake.ID]bool
+	stopWork     sync.WaitGroup
 	starting     map[snowflake.ID]snowflake.ID
 	transcriber  whisper.Transcriber
 	transcribe   transcriptionRunner
 	logger       *slog.Logger
-	transcribing map[string]struct{}
+	transcribing map[string]int
 	closing      bool
 }
 
@@ -146,11 +148,12 @@ type RecordingStatus struct {
 func NewManager(transcriber whisper.Transcriber, logger *slog.Logger) *Manager {
 	return &Manager{
 		sessions:     make(map[snowflake.ID]*Session),
+		stopping:     make(map[snowflake.ID]bool),
 		starting:     make(map[snowflake.ID]snowflake.ID),
 		transcriber:  transcriber,
 		transcribe:   newTranscriptionRunner(),
 		logger:       logger,
-		transcribing: make(map[string]struct{}),
+		transcribing: make(map[string]int),
 	}
 }
 
@@ -231,8 +234,8 @@ func (m *Manager) CancelReservation(guildID snowflake.ID) {
 	delete(m.starting, guildID)
 }
 
-// TranscribingDirectories returns the directories currently used by local
-// transcription jobs. Recording maintenance must not remove these paths.
+// TranscribingDirectories returns directories protected during recording or
+// post-processing so recording maintenance can skip them.
 func (m *Manager) TranscribingDirectories() map[string]struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -241,7 +244,25 @@ func (m *Manager) TranscribingDirectories() map[string]struct{} {
 	for directory := range m.transcribing {
 		directories[directory] = struct{}{}
 	}
+	for _, active := range m.sessions {
+		directories[active.RecorderDirectory()] = struct{}{}
+	}
 	return directories
+}
+
+// ProtectDirectory keeps a recording available while post-processing reads it.
+func (m *Manager) ProtectDirectory(directory string) func() {
+	m.mu.Lock()
+	m.transcribing[directory]++
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.transcribing[directory]--
+		if m.transcribing[directory] == 0 {
+			delete(m.transcribing, directory)
+		}
+	}
 }
 
 type StoppedRecording struct {
@@ -254,28 +275,69 @@ type StoppedRecording struct {
 	TranscriptMetadata  transcript.Metadata
 }
 
-func (m *Manager) Stop(ctx context.Context, guildID, userID snowflake.ID) (StoppedRecording, error) {
+// Stoppable returns the exact recording an owner may currently stop.
+func (m *Manager) Stoppable(guildID, userID snowflake.ID) (*Session, error) {
 	m.mu.Lock()
-	session, ok := m.sessions[guildID]
-	m.mu.Unlock()
+	defer m.mu.Unlock()
+	return m.stoppable(guildID, userID)
+}
 
-	if !ok {
-		return StoppedRecording{}, fmt.Errorf("there is no active recording session")
+func (m *Manager) stoppable(guildID, userID snowflake.ID) (*Session, error) {
+	active := m.sessions[guildID]
+	if m.closing || active == nil || m.stopping[guildID] {
+		return nil, errors.New("there is no active recording available to stop")
 	}
-	if session.OwnerID() != userID {
-		return StoppedRecording{}, fmt.Errorf("only the user who started the recording can stop it")
+	if active.OwnerID() != userID {
+		return nil, errors.New("only the user who started the recording can stop it")
 	}
+	return active, nil
+}
 
+func (m *Manager) Stop(ctx context.Context, guildID, userID snowflake.ID) (StoppedRecording, error) {
+	active, err := m.Stoppable(guildID, userID)
+	if err != nil {
+		return StoppedRecording{}, err
+	}
+	finish, err := m.ClaimStop(guildID, userID, active)
+	if err != nil {
+		return StoppedRecording{}, err
+	}
+	return finish(ctx)
+}
+
+// ClaimStop marks the matching session as stopping. The caller must invoke the
+// returned function once to close the recording and release the guild slot.
+func (m *Manager) ClaimStop(guildID, userID snowflake.ID, expected *Session) (func(context.Context) (StoppedRecording, error), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	active, err := m.stoppable(guildID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if active != expected {
+		return nil, errors.New("this modal belongs to an earlier recording; run /stop again")
+	}
+	m.stopping[guildID] = true
+	m.stopWork.Add(1)
+	return func(ctx context.Context) (StoppedRecording, error) {
+		defer m.stopWork.Done()
+		defer func() {
+			m.mu.Lock()
+			delete(m.sessions, guildID)
+			delete(m.stopping, guildID)
+			m.mu.Unlock()
+		}()
+		return finishStop(ctx, active)
+	}, nil
+}
+
+func finishStop(ctx context.Context, session *Session) (StoppedRecording, error) {
 	if err := session.Stop(ctx); err != nil {
 		return StoppedRecording{}, err
 	}
 
-	m.mu.Lock()
-	delete(m.sessions, guildID)
-	m.mu.Unlock()
-
 	return StoppedRecording{
-		GuildID:             guildID,
+		GuildID:             session.guildID,
 		VoiceChannelID:      session.voiceChannelID,
 		TranscriptChannelID: session.transcriptChannelID,
 		Directory:           session.RecorderDirectory(),
@@ -317,8 +379,13 @@ type FinalizedRecording struct {
 // prevents late voice connections from becoming active recording sessions.
 func (m *Manager) Finalize(ctx context.Context) FinalizationResult {
 	m.mu.Lock()
-	sessions := m.sessions
-	m.sessions = make(map[snowflake.ID]*Session)
+	sessions := make(map[snowflake.ID]*Session)
+	for guildID, active := range m.sessions {
+		if !m.stopping[guildID] {
+			sessions[guildID] = active
+			delete(m.sessions, guildID)
+		}
+	}
 	m.starting = make(map[snowflake.ID]snowflake.ID)
 	m.closing = true
 	m.mu.Unlock()
@@ -338,6 +405,7 @@ func (m *Manager) Finalize(ctx context.Context) FinalizationResult {
 		result.FinalizedSessions++
 		result.Recordings = append(result.Recordings, recording)
 	}
+	m.stopWork.Wait()
 	return result
 }
 
