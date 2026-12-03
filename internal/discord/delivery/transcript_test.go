@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/vextryl/vexbot/internal/session"
 )
@@ -231,9 +232,9 @@ func (s *testTranscriptDeliveryStatus) Update(_ snowflake.ID, _ snowflake.ID, up
 	return nil
 }
 
-func (s *testTranscriptDeliveryStatus) Complete(_ snowflake.ID, _ snowflake.ID, recipientID snowflake.ID, attachment Attachment, content string) error {
+func (s *testTranscriptDeliveryStatus) Complete(channelID, messageID, recipientID snowflake.ID, attachment Attachment, content string) (*discord.Message, error) {
 	s.events <- testTranscriptDeliveryEvent{kind: "complete", recipientID: recipientID, path: attachment.Path, content: content}
-	return s.completeErr
+	return &discord.Message{ID: messageID, ChannelID: channelID, Content: content, Attachments: []discord.Attachment{{ID: 123}}}, s.completeErr
 }
 
 func (s *testTranscriptDeliveryStatus) waitForEvents(t *testing.T, count int) []testTranscriptDeliveryEvent {
@@ -250,13 +251,13 @@ func (s *testTranscriptDeliveryStatus) waitForEvents(t *testing.T, count int) []
 	return events
 }
 
-func (u *testTranscriptUploader) Upload(channelID, recipientID snowflake.ID, attachment Attachment, content string) error {
+func (u *testTranscriptUploader) Upload(channelID, recipientID snowflake.ID, attachment Attachment, content string) (*discord.Message, error) {
 	u.channelID = channelID
 	u.recipientID = recipientID
 	u.attachment = attachment
 	u.content = content
 	u.called <- struct{}{}
-	return u.err
+	return &discord.Message{ID: 99, ChannelID: channelID, Content: content, Attachments: []discord.Attachment{{ID: 123}}}, u.err
 }
 
 type testLogCapture struct {
@@ -291,4 +292,30 @@ func (h *testLogCapture) next(t *testing.T) slog.Record {
 
 func (u *testTranscriptUploader) Notify(snowflake.ID, snowflake.ID, string) error {
 	return nil
+}
+
+func TestStandaloneTranscriptUploadAnnouncesRequestedSummary(t *testing.T) {
+	completion := make(chan session.TranscriptionResult, 1)
+	completion <- session.TranscriptionResult{TranscriptPath: "recordings/session/transcript.txt", LineCount: 8}
+	close(completion)
+	uploader := &testTranscriptUploader{called: make(chan struct{}, 1)}
+	done := make(chan struct{})
+	uploadCompletedTranscript(completion, 1, 2, 3, uploader, nil, TranscriptCallbacks{
+		AfterTranscript: func(_ string, message *discord.Message) {
+			if message.ID != 99 || message.ChannelID != 2 {
+				t.Error("summary did not receive the fallback upload message")
+			}
+		},
+		Done: func() { close(done) },
+	})
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("transcript delivery did not finish")
+	}
+	const want = "<@3> - here is your final transcript - 8 line(s).\nSession summary is being generated and will be attached to this message when processing is complete."
+	if uploader.content != want {
+		t.Fatalf("transcript upload message = %q, want %q", uploader.content, want)
+	}
 }

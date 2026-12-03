@@ -3,6 +3,8 @@ package delivery
 import (
 	"log/slog"
 
+	"github.com/disgoorg/disgo/discord"
+
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/vextryl/vexbot/internal/session"
 )
@@ -14,7 +16,7 @@ type transcriptStatusMessage interface {
 
 type transcriptDeliveryStatus interface {
 	transcriptStatusMessage
-	Complete(snowflake.ID, snowflake.ID, snowflake.ID, Attachment, string) error
+	Complete(snowflake.ID, snowflake.ID, snowflake.ID, Attachment, string) (*discord.Message, error)
 }
 
 type activeTranscriptStatus struct {

@@ -121,11 +121,13 @@ func handleStopSubmit(ctx context.Context, event *events.ModalSubmitInteractionC
 	}
 	release := sessions.ProtectDirectory(active.RecorderDirectory())
 	go processStop(ctx, finish, release, guildID, userID, event.Channel().ID(), client, sessions, uploadLimit, summary, summarizer, failures, logger)
-	if err := event.CreateMessage(discord.MessageCreate{
-		Content: "Stopping the recording. Check the original recording channel for the transcript.",
-		Flags:   discord.MessageFlagEphemeral,
-	}); err != nil {
+	// Acknowledge the submission and clear Discord's temporary loading response.
+	if err := event.DeferCreateMessage(true); err != nil {
 		logError(logger, "acknowledging finish recording modal", "interaction_id", event.ID())
+		return
+	}
+	if err := client.Rest.DeleteInteractionResponse(event.ApplicationID(), event.Token()); err != nil {
+		logError(logger, "clearing finish recording acknowledgement", "interaction_id", event.ID())
 	}
 }
 
@@ -181,10 +183,10 @@ func processStop(ctx context.Context, finish func(context.Context) (session.Stop
 	dave.LogRecordingSummary(logger, failures, guildID, stoppedRecording.Directory)
 	if job, started := sessions.StartTranscription(stoppedRecording); started {
 		uploader := delivery.NewUploader(client.Rest, uploadLimit)
-		var recap func(string)
+		var recap func(string, *discord.Message)
 		if summarize {
-			recap = func(path string) {
-				uploader.DeliverSummary(ctx, summarizer, stoppedRecording.TranscriptChannelID, userID, path, logger)
+			recap = func(path string, message *discord.Message) {
+				uploader.DeliverSummary(ctx, summarizer, message, path, logger)
 			}
 		}
 		delivery.StartTranscriptDelivery(

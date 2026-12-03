@@ -20,7 +20,7 @@ func TestUploaderUploadsLocalAttachment(t *testing.T) {
 
 	sender := &testTranscriptMessageSender{}
 	uploader := &Uploader{sender: sender, uploadLimit: 1024}
-	if err := uploader.Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 3)); err != nil {
+	if _, err := uploader.Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 3)); err != nil {
 		t.Fatalf("Upload() error = %v", err)
 	}
 
@@ -53,7 +53,7 @@ func TestUploaderPreservesArbitraryAttachmentMetadata(t *testing.T) {
 
 	sender := &testTranscriptMessageSender{}
 	attachment := Attachment{Path: path, Name: "session.json", Description: "VexBot session metadata"}
-	if err := (&Uploader{sender: sender, uploadLimit: 1024}).Upload(42, 99, attachment, "Session export ready."); err != nil {
+	if _, err := (&Uploader{sender: sender, uploadLimit: 1024}).Upload(42, 99, attachment, "Session export ready."); err != nil {
 		t.Fatalf("Upload() error = %v", err)
 	}
 	if sender.message.Content != "Session export ready." {
@@ -72,7 +72,7 @@ func TestUploaderAllowsAttachmentAtConfiguredLimit(t *testing.T) {
 	}
 
 	sender := &testTranscriptMessageSender{}
-	err := (&Uploader{sender: sender, uploadLimit: int64(len(contents))}).Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 1))
+	_, err := (&Uploader{sender: sender, uploadLimit: int64(len(contents))}).Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 1))
 	if err != nil {
 		t.Fatalf("Upload() error = %v", err)
 	}
@@ -88,7 +88,7 @@ func TestUploaderRejectsOversizedAttachmentWithoutSending(t *testing.T) {
 	}
 
 	sender := &testTranscriptMessageSender{}
-	err := (&Uploader{sender: sender, uploadLimit: 4}).Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 1))
+	_, err := (&Uploader{sender: sender, uploadLimit: 4}).Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 1))
 	tooLarge, ok := isAttachmentTooLarge(err)
 	if !ok || tooLarge.SizeBytes != 5 || tooLarge.LimitBytes != 4 {
 		t.Fatalf("Upload() error = %v, want a 5-byte/4-byte limit error", err)
@@ -101,7 +101,7 @@ func TestUploaderRejectsOversizedAttachmentWithoutSending(t *testing.T) {
 func TestUploaderReportsFileStatFailure(t *testing.T) {
 	want := errors.New("disk unavailable")
 	sender := &testTranscriptMessageSender{}
-	err := (&Uploader{
+	_, err := (&Uploader{
 		sender: sender,
 		stat: func(string) (os.FileInfo, error) {
 			return nil, want
@@ -117,7 +117,7 @@ func TestUploaderReportsFileStatFailure(t *testing.T) {
 
 func TestUploaderRejectsMissingFile(t *testing.T) {
 	sender := &testTranscriptMessageSender{}
-	err := (&Uploader{sender: sender}).Upload(42, 99, transcriptAttachment(filepath.Join(t.TempDir(), "missing.txt")), transcriptReadyMessage(99, 0))
+	_, err := (&Uploader{sender: sender}).Upload(42, 99, transcriptAttachment(filepath.Join(t.TempDir(), "missing.txt")), transcriptReadyMessage(99, 0))
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Upload() error = %v, want missing-file error", err)
 	}
@@ -134,7 +134,7 @@ func TestUploaderReportsDiscordDeliveryFailure(t *testing.T) {
 
 	want := errors.New("missing Attach Files permission")
 	sender := &testTranscriptMessageSender{err: want}
-	err := (&Uploader{sender: sender}).Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 1))
+	_, err := (&Uploader{sender: sender}).Upload(42, 99, transcriptAttachment(path), transcriptReadyMessage(99, 1))
 	if !errors.Is(err, want) {
 		t.Fatalf("Upload() error = %v, want wrapped %v", err, want)
 	}
@@ -148,16 +148,20 @@ type testTranscriptMessageSender struct {
 	called    bool
 }
 
-func (s *testTranscriptMessageSender) CreateMessage(channelID snowflake.ID, message discord.MessageCreate) error {
+func (s *testTranscriptMessageSender) CreateMessage(channelID snowflake.ID, message discord.MessageCreate) (*discord.Message, error) {
 	s.called = true
 	s.channelID = channelID
 	s.message = message
 	if len(message.Files) == 1 {
 		contents, err := io.ReadAll(message.Files[0].Reader)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		s.contents = contents
 	}
-	return s.err
+	return &discord.Message{ID: 99, ChannelID: channelID, Content: message.Content}, s.err
+}
+
+func (*testTranscriptMessageSender) UpdateMessage(snowflake.ID, snowflake.ID, discord.MessageUpdate) error {
+	return errors.New("unexpected message edit")
 }

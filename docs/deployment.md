@@ -129,9 +129,10 @@ Automated tests use mocked Discord interactions and a local HTTP server. In an
 authorized test guild, open and dismiss `/stop` and confirm `/status` still
 shows a recording. Submit a transcript-only recording and verify the attachment
 appears in the original text channel. Then use a consented test recording to
-verify that Cortex receives the full transcript and Discord receives the recap
-after the transcript. Repeat with an unavailable endpoint and confirm the
-transcript still arrives with a recap failure message.
+verify that Cortex receives the full transcript and that the recap is added
+to the Discord message that already holds the transcript. Repeat with an
+unavailable endpoint and confirm the same message keeps the transcript and
+shows the recap failure.
 
 ## Deploy a selected image
 

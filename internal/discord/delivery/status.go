@@ -32,7 +32,7 @@ type TranscriptStatus struct {
 
 type transcriptStatusSender interface {
 	CreateTranscriptStatusMessage(snowflake.ID, discord.MessageCreate) (snowflake.ID, error)
-	UpdateTranscriptStatusMessage(snowflake.ID, snowflake.ID, discord.MessageUpdate) error
+	UpdateTranscriptStatusMessage(snowflake.ID, snowflake.ID, discord.MessageUpdate) (*discord.Message, error)
 }
 
 type channelStatusSender struct {
@@ -47,9 +47,8 @@ func (s channelStatusSender) CreateTranscriptStatusMessage(channelID snowflake.I
 	return created.ID, nil
 }
 
-func (s channelStatusSender) UpdateTranscriptStatusMessage(channelID, messageID snowflake.ID, update discord.MessageUpdate) error {
-	_, err := s.channels.UpdateMessage(channelID, messageID, update)
-	return err
+func (s channelStatusSender) UpdateTranscriptStatusMessage(channelID, messageID snowflake.ID, update discord.MessageUpdate) (*discord.Message, error) {
+	return s.channels.UpdateMessage(channelID, messageID, update)
 }
 
 // NewTranscriptStatus creates a status-message component backed by Disgo's
@@ -76,7 +75,7 @@ func (s *TranscriptStatus) Create(channelID snowflake.ID, update TranscriptStatu
 // Update edits a previously created normal Discord status message.
 func (s *TranscriptStatus) Update(channelID, messageID snowflake.ID, update TranscriptStatusUpdate) error {
 	content := FormatTranscriptStatus(update)
-	if err := s.sender.UpdateTranscriptStatusMessage(channelID, messageID, discord.MessageUpdate{
+	if _, err := s.sender.UpdateTranscriptStatusMessage(channelID, messageID, discord.MessageUpdate{
 		Content:         &content,
 		AllowedMentions: allowedRecipientMention(update.RecipientID),
 	}); err != nil {
@@ -87,26 +86,27 @@ func (s *TranscriptStatus) Update(channelID, messageID snowflake.ID, update Tran
 
 // Complete attaches a finished local artifact while marking the status message
 // as complete.
-func (s *TranscriptStatus) Complete(channelID, messageID, recipientID snowflake.ID, attachment Attachment, content string) error {
+func (s *TranscriptStatus) Complete(channelID, messageID, recipientID snowflake.ID, attachment Attachment, content string) (*discord.Message, error) {
 	if err := inspectAttachment(attachment.Path, s.uploadLimit, s.stat); err != nil {
-		return err
+		return nil, err
 	}
 	file, err := os.Open(attachment.Path)
 	if err != nil {
-		return fmt.Errorf("open attachment file: %w", err)
+		return nil, fmt.Errorf("open attachment file: %w", err)
 	}
 	defer file.Close()
 
-	if err := s.sender.UpdateTranscriptStatusMessage(channelID, messageID, discord.MessageUpdate{
+	message, err := s.sender.UpdateTranscriptStatusMessage(channelID, messageID, discord.MessageUpdate{
 		Content: &content,
 		Files: []*discord.File{
 			discord.NewFile(attachment.Name, attachment.Description, file),
 		},
 		AllowedMentions: allowedRecipientMention(recipientID),
-	}); err != nil {
-		return fmt.Errorf("attach artifact to status message: %w", err)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("attach artifact to status message: %w", err)
 	}
-	return nil
+	return message, nil
 }
 
 // FormatTranscriptStatus renders a readable, ten-cell progress bar and the

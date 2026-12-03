@@ -70,7 +70,10 @@ func TestStopModalWaitsForValidOwnerSubmission(t *testing.T) {
 	}
 
 	handleStop(event, manager, modals, nil)
-	modals.Handle(testModalSubmission(t, form.CustomID, "5", transcriptOnly, "Stopping the recording. Check the original recording channel for the transcript."))
+	modals.Handle(testModalSubmission(t, form.CustomID, "5", transcriptOnly, ""))
+	if !sender.deletedResponse {
+		t.Fatal("temporary loading response was not cleared")
+	}
 	modals.Handle(testModalSubmission(t, form.CustomID, "5", transcriptOnly, "This form is unavailable. Run the command again to open a new form."))
 	select {
 	case channel := <-sender.messages:
@@ -98,6 +101,13 @@ func testModalSubmission(t *testing.T, id, user, selection, want string) *events
 	return &events.ModalSubmitInteractionCreate{
 		ModalSubmitInteraction: interaction,
 		Respond: func(kind discord.InteractionResponseType, data discord.InteractionResponseData, _ ...rest.RequestOpt) error {
+			if want == "" {
+				message, ok := data.(discord.MessageCreate)
+				if kind != discord.InteractionResponseTypeDeferredCreateMessage || !ok || message.Content != "" || message.Flags != discord.MessageFlagEphemeral {
+					t.Fatalf("expected an empty deferred acknowledgement, got %v %#v", kind, data)
+				}
+				return nil
+			}
 			if kind != discord.InteractionResponseTypeCreateMessage || data.(discord.MessageCreate).Content != want {
 				t.Fatalf("response = %v %#v, want %q", kind, data, want)
 			}
@@ -112,10 +122,16 @@ func (modalTestCaches) Channel(snowflake.ID) (discord.GuildChannel, bool) { retu
 
 type modalTestREST struct {
 	rest.Rest
-	messages chan snowflake.ID
+	messages        chan snowflake.ID
+	deletedResponse bool
 }
 
 func (r *modalTestREST) CreateMessage(channel snowflake.ID, _ discord.MessageCreate, _ ...rest.RequestOpt) (*discord.Message, error) {
 	r.messages <- channel
 	return &discord.Message{}, nil
+}
+
+func (r *modalTestREST) DeleteInteractionResponse(_ snowflake.ID, _ string, _ ...rest.RequestOpt) error {
+	r.deletedResponse = true
+	return nil
 }

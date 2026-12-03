@@ -4,23 +4,26 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/disgoorg/disgo/discord"
+
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/vextryl/vexbot/internal/session"
 )
 
 type transcriptUploader interface {
-	Upload(snowflake.ID, snowflake.ID, Attachment, string) error
+	Upload(snowflake.ID, snowflake.ID, Attachment, string) (*discord.Message, error)
 	Notify(snowflake.ID, snowflake.ID, string) error
 }
 
 const (
 	transcriptAttachmentName = "transcript.txt"
+	summaryPendingMessage    = "Session summary is being generated and will be attached to this message when processing is complete."
 	transcriptUploadFailure  = "Could not upload the transcript. Ask the bot operator to check the attachment limit and channel permissions."
 )
 
-// TranscriptCallbacks run after the upload attempt and when all delivery work ends.
+// TranscriptCallbacks run after a successful transcript upload and when all delivery work ends.
 type TranscriptCallbacks struct {
-	AfterTranscript func(path string)
+	AfterTranscript func(path string, message *discord.Message)
 	Done            func()
 }
 
@@ -85,11 +88,13 @@ func deliverTranscript(
 				Percent: 100,
 			})
 		}
+		content := transcriptCompletionMessage(recipientID, result.LineCount)
 		if callbacks.AfterTranscript != nil {
-			defer callbacks.AfterTranscript(result.TranscriptPath)
+			content = transcriptCompletionStatus(transcriptWithSummaryMessage(recipientID, result.LineCount))
 		}
 		attachment := transcriptAttachment(result.TranscriptPath)
-		if err := status.Complete(channelID, activeStatus.messageID, recipientID, attachment, transcriptCompletionMessage(recipientID, result.LineCount)); err != nil {
+		message, err := status.Complete(channelID, activeStatus.messageID, recipientID, attachment, content)
+		if err != nil {
 			phase := "delivery_failed"
 			if _, tooLarge := isAttachmentTooLarge(err); tooLarge {
 				phase = "attachment_too_large"
@@ -108,6 +113,9 @@ func deliverTranscript(
 				slog.String("transcript_path", result.TranscriptPath),
 				slog.Int("line_count", result.LineCount),
 			)
+		}
+		if callbacks.AfterTranscript != nil {
+			callbacks.AfterTranscript(result.TranscriptPath, message)
 		}
 	}()
 }
@@ -168,11 +176,13 @@ func uploadCompletedTranscript(
 			return
 		}
 
+		content := transcriptReadyMessage(recipientID, result.LineCount)
 		if callbacks.AfterTranscript != nil {
-			defer callbacks.AfterTranscript(result.TranscriptPath)
+			content = transcriptWithSummaryMessage(recipientID, result.LineCount)
 		}
 		attachment := transcriptAttachment(result.TranscriptPath)
-		if err := uploader.Upload(channelID, recipientID, attachment, transcriptReadyMessage(recipientID, result.LineCount)); err != nil {
+		message, err := uploader.Upload(channelID, recipientID, attachment, content)
+		if err != nil {
 			logTranscriptDeliveryFailure(logger, err, guildID, channelID, attachment.Path)
 			reportTranscriptProblem(uploader, channelID, recipientID, transcriptUploadFailure, logger)
 			return
@@ -186,6 +196,9 @@ func uploadCompletedTranscript(
 				slog.Int("line_count", result.LineCount),
 			)
 		}
+		if callbacks.AfterTranscript != nil {
+			callbacks.AfterTranscript(result.TranscriptPath, message)
+		}
 	}()
 }
 
@@ -198,11 +211,15 @@ func transcriptReadyMessage(recipientID snowflake.ID, lineCount int) string {
 }
 
 func transcriptCompletionMessage(recipientID snowflake.ID, lineCount int) string {
-	return fmt.Sprintf(
-		"Transcription complete.\n%s 100%% ✅\n%s",
-		formatProgressBar(100, false),
-		terminalRecipientMessage(recipientID, fmt.Sprintf("here is your final transcript — %d line(s).", lineCount)),
-	)
+	return transcriptCompletionStatus(terminalRecipientMessage(recipientID, fmt.Sprintf("here is your final transcript — %d line(s).", lineCount)))
+}
+
+func transcriptCompletionStatus(content string) string {
+	return fmt.Sprintf("Transcription complete.\n%s 100%% ✅\n%s", formatProgressBar(100, false), content)
+}
+
+func transcriptWithSummaryMessage(recipientID snowflake.ID, lineCount int) string {
+	return fmt.Sprintf("<@%s> - here is your final transcript - %d line(s).\n%s", recipientID, lineCount, summaryPendingMessage)
 }
 
 func logTranscriptDeliveryFailure(logger *slog.Logger, err error, guildID, channelID snowflake.ID, transcriptPath string) {

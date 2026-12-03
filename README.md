@@ -73,10 +73,11 @@ VexBot reports the delivery failure without exposing local paths in Discord.
 
 ## Optional AI session recap
 
-Select **Transcript + Summary** to request a chronological D&D recap.
-VexBot attempts the transcript upload first, then sends the completed transcript
-to the configured local AI server and posts `session-summary.md` separately in
-the channel where recording started. The transcript is the authoritative record.
+Select **Transcript + Summary** to request a chronological recap in plain paragraphs.
+VexBot uploads the transcript first in the channel where recording started.
+It then sends the completed transcript to the configured local AI server and
+adds `session-summary.md` to the same Discord message when the recap is ready.
+The transcript is the authoritative record.
 VexBot generates the recap attachment in memory.
 
 | Variable | Required | Purpose |
