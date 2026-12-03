@@ -88,7 +88,7 @@ func (u *Uploader) DeliverSummary(ctx context.Context, summarizer cortex.Summari
 	for _, attachment := range message.Attachments {
 		attachments = append(attachments, discord.NewAttachmentKeep(attachment.ID))
 	}
-	completedContent := content + "\nSummary attached below."
+	completedContent := content + "\nSession recap attached below."
 	err = u.sender.UpdateMessage(message.ChannelID, message.ID, discord.MessageUpdate{
 		Content:         &completedContent,
 		Attachments:     &attachments,
