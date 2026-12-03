@@ -40,8 +40,8 @@ func TestDeliverSummaryEditsTranscriptAndKeepsAttachment(t *testing.T) {
 		Attachments: []discord.Attachment{{ID: 123}},
 	}, path, nil)
 	if sender.called || sender.channelID != 42 || sender.messageID != 10 || len(sender.update.Files) != 1 ||
-		sender.update.Files[0].Name != "session-summary.md" ||
-		*sender.update.Content != "<@99> - here is your final transcript - 2 line(s)." ||
+		sender.update.Files[0].Name != "summary-recap.md" ||
+		*sender.update.Content != "<@99> - here is your final transcript - 2 line(s).\nSummary attached below." ||
 		string(sender.contents) != "# Session Recap\n\nMira opened the gate.\n" {
 		t.Fatalf("unexpected recap edit: %#v", sender)
 	}

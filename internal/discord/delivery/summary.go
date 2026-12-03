@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/disgoorg/disgo/discord"
 	"github.com/vextryl/vexbot/internal/cortex"
@@ -18,6 +19,9 @@ func (u *Uploader) DeliverSummary(ctx context.Context, summarizer cortex.Summari
 		logError(logger, "transcript upload did not return a Discord message")
 		return
 	}
+	if logger != nil {
+		logger = logger.With("channel_id", message.ChannelID, "message_id", message.ID)
+	}
 	content := strings.TrimSuffix(message.Content, "\n"+summaryPendingMessage)
 	noMentions := &discord.AllowedMentions{Parse: []discord.AllowedMentionType{}}
 	report := func(notice string) {
@@ -25,7 +29,11 @@ func (u *Uploader) DeliverSummary(ctx context.Context, summarizer cortex.Summari
 		if err := u.sender.UpdateMessage(message.ChannelID, message.ID, discord.MessageUpdate{
 			Content: &failureContent, AllowedMentions: noMentions,
 		}); err != nil {
-			logError(logger, "reporting summary status to Discord", "channel_id", message.ChannelID, "message_id", message.ID, "err", err)
+			logError(logger, "editing Discord message with summary status", "err", err)
+			return
+		}
+		if logger != nil {
+			logger.Info("updated Discord message with summary status", "status", notice)
 		}
 	}
 	if len(message.Attachments) == 0 {
@@ -38,12 +46,26 @@ func (u *Uploader) DeliverSummary(ctx context.Context, summarizer cortex.Summari
 		return
 	}
 
-	recap, err := summarizeFile(ctx, summarizer, path)
+	transcript, err := readSummaryTranscript(path)
 	if err != nil {
-		logError(logger, "generating AI summary", "channel_id", message.ChannelID, "err", err)
-		switch {
-		case errors.Is(err, cortex.ErrTranscriptTooLarge):
+		logError(logger, "preparing transcript for Cortex", "err", err)
+		if errors.Is(err, cortex.ErrTranscriptTooLarge) {
 			report("AI summary skipped because the full transcript exceeds the 256 KiB limit.")
+		} else {
+			report("AI summary generation failed. Ask the bot operator to check the logs.")
+		}
+		return
+	}
+
+	if logger != nil {
+		logger.Info("requesting session recap from Cortex", "transcript_bytes", len(transcript))
+	}
+	started := time.Now()
+	recap, err := summarizer.Summarize(ctx, transcript)
+	duration := time.Since(started)
+	if err != nil {
+		logError(logger, "Cortex recap request failed", "duration", duration, "err", err)
+		switch {
 		case errors.Is(err, cortex.ErrBusy):
 			report("AI summary unavailable because the summary service is busy.")
 		case errors.Is(err, context.DeadlineExceeded):
@@ -52,6 +74,9 @@ func (u *Uploader) DeliverSummary(ctx context.Context, summarizer cortex.Summari
 			report("AI summary generation failed. Ask the bot operator to check the logs.")
 		}
 		return
+	}
+	if logger != nil {
+		logger.Info("received session recap from Cortex", "duration", duration, "recap_bytes", len(recap))
 	}
 
 	markdown := "# Session Recap\n\n" + recap + "\n"
@@ -63,19 +88,24 @@ func (u *Uploader) DeliverSummary(ctx context.Context, summarizer cortex.Summari
 	for _, attachment := range message.Attachments {
 		attachments = append(attachments, discord.NewAttachmentKeep(attachment.ID))
 	}
+	completedContent := content + "\nSummary attached below."
 	err = u.sender.UpdateMessage(message.ChannelID, message.ID, discord.MessageUpdate{
-		Content:         &content,
+		Content:         &completedContent,
 		Attachments:     &attachments,
-		Files:           []*discord.File{discord.NewFile("session-summary.md", "Session recap", strings.NewReader(markdown))},
+		Files:           []*discord.File{discord.NewFile("summary-recap.md", "Session recap", strings.NewReader(markdown))},
 		AllowedMentions: noMentions,
 	})
 	if err != nil {
-		logError(logger, "uploading AI summary to Discord", "channel_id", message.ChannelID, "err", err)
+		logError(logger, "attaching session recap to Discord message", "attachment_bytes", len(markdown), "err", err)
 		report("AI summary was generated but could not be uploaded. Ask the bot operator to check the logs.")
+		return
+	}
+	if logger != nil {
+		logger.Info("attached session recap to Discord message", "attachment_bytes", len(markdown))
 	}
 }
 
-func summarizeFile(ctx context.Context, summarizer cortex.Summarizer, path string) (string, error) {
+func readSummaryTranscript(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", err
@@ -88,5 +118,5 @@ func summarizeFile(ctx context.Context, summarizer cortex.Summarizer, path strin
 	if len(data) > cortex.MaxTranscriptBytes {
 		return "", cortex.ErrTranscriptTooLarge
 	}
-	return summarizer.Summarize(ctx, string(data))
+	return string(data), nil
 }

@@ -76,7 +76,7 @@ VexBot reports the delivery failure without exposing local paths in Discord.
 Select **Transcript + Summary** to request a chronological recap in plain paragraphs.
 VexBot uploads the transcript first in the channel where recording started.
 It then sends the completed transcript to the configured local AI server and
-adds `session-summary.md` to the same Discord message when the recap is ready.
+adds `summary-recap.md` to the same Discord message when the recap is ready.
 The transcript is the authoritative record.
 VexBot generates the recap attachment in memory.
 
