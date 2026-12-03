@@ -27,7 +27,7 @@ func TestStopModalWaitsForValidOwnerSubmission(t *testing.T) {
 
 	sender := &modalTestREST{messages: make(chan snowflake.ID, 2)}
 	client := &bot.Client{Rest: sender, Caches: modalTestCaches{}}
-	modals := NewModals(context.Background(), client, manager, 1024, nil, nil)
+	modals := NewModals(context.Background(), client, manager, 1024, nil, nil, nil)
 
 	event := testCommandEvent(t, "stop")
 	var form discord.ModalCreate
@@ -42,6 +42,11 @@ func TestStopModalWaitsForValidOwnerSubmission(t *testing.T) {
 	if form.Title != "Finish Recording" {
 		t.Fatalf("title = %q", form.Title)
 	}
+	group := form.Components[0].(discord.LabelComponent).Component.(discord.RadioGroupComponent)
+	if !group.Required || group.Options[0].Value != transcriptOnly || !group.Options[0].Default || group.Options[1].Value != withSummary ||
+		group.Options[0].Label != "Transcript Only" || group.Options[1].Label != "Transcript + Summary" {
+		t.Fatalf("unexpected choices: %#v", group)
+	}
 
 	abandoned := form.CustomID
 	modals.mu.Lock()
@@ -49,7 +54,7 @@ func TestStopModalWaitsForValidOwnerSubmission(t *testing.T) {
 	entry.expires = time.Now().Add(-time.Minute)
 	modals.pending[abandoned] = entry
 	modals.mu.Unlock()
-	modals.Handle(testModalSubmission(t, abandoned, "5", "This form is unavailable. Run the command again to open a new form."))
+	modals.Handle(testModalSubmission(t, abandoned, "5", transcriptOnly, "This form is unavailable. Run the command again to open a new form."))
 	modals.mu.Lock()
 	_, exists := modals.pending[abandoned]
 	modals.mu.Unlock()
@@ -58,14 +63,15 @@ func TestStopModalWaitsForValidOwnerSubmission(t *testing.T) {
 	}
 
 	handleStop(event, manager, modals, nil)
-	modals.Handle(testModalSubmission(t, form.CustomID, "6", "This form is unavailable. Run the command again to open a new form."))
+	modals.Handle(testModalSubmission(t, form.CustomID, "6", transcriptOnly, "This form is unavailable. Run the command again to open a new form."))
+	modals.Handle(testModalSubmission(t, form.CustomID, "5", "invalid", "Choose a recording output by running /stop again."))
 	if current, err := manager.Stoppable(3, 5); err != nil || current != active {
 		t.Fatalf("recording changed before valid submission: %v", err)
 	}
 
 	handleStop(event, manager, modals, nil)
-	modals.Handle(testModalSubmission(t, form.CustomID, "5", "Stopping the recording. Check the original recording channel for the transcript."))
-	modals.Handle(testModalSubmission(t, form.CustomID, "5", "This form is unavailable. Run the command again to open a new form."))
+	modals.Handle(testModalSubmission(t, form.CustomID, "5", transcriptOnly, "Stopping the recording. Check the original recording channel for the transcript."))
+	modals.Handle(testModalSubmission(t, form.CustomID, "5", transcriptOnly, "This form is unavailable. Run the command again to open a new form."))
 	select {
 	case channel := <-sender.messages:
 		if channel != 8 || manager.Status(3).State != session.RecordingStateIdle {
@@ -76,10 +82,16 @@ func TestStopModalWaitsForValidOwnerSubmission(t *testing.T) {
 	}
 }
 
-func testModalSubmission(t *testing.T, id, user, want string) *events.ModalSubmitInteractionCreate {
+func TestStopSelectionRejectsMissingValue(t *testing.T) {
+	if _, valid := stopSelection(discord.ModalSubmitInteractionData{}); valid {
+		t.Fatal("missing selection accepted")
+	}
+}
+
+func testModalSubmission(t *testing.T, id, user, selection, want string) *events.ModalSubmitInteractionCreate {
 	t.Helper()
 	var interaction discord.ModalSubmitInteraction
-	payload := `{"id":"1","application_id":"2","type":5,"token":"test","guild_id":"3","channel":{"id":"4","type":0},"member":{"user":{"id":"` + user + `"}},"data":{"custom_id":"` + id + `","components":[{"type":18,"component":{"type":3,"custom_id":"output","values":["transcript"]}}]}}`
+	payload := `{"id":"1","application_id":"2","type":5,"token":"test","guild_id":"3","channel":{"id":"4","type":0},"member":{"user":{"id":"` + user + `"}},"data":{"custom_id":"` + id + `","components":[{"type":18,"component":{"type":21,"custom_id":"output","value":"` + selection + `"}}]}}`
 	if err := json.Unmarshal([]byte(payload), &interaction); err != nil {
 		t.Fatal(err)
 	}

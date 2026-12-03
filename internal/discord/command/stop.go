@@ -10,6 +10,7 @@ import (
 	"github.com/disgoorg/disgo/events"
 	"github.com/disgoorg/disgo/rest"
 	"github.com/disgoorg/snowflake/v2"
+	"github.com/vextryl/vexbot/internal/cortex"
 	"github.com/vextryl/vexbot/internal/dave"
 	"github.com/vextryl/vexbot/internal/discord/delivery"
 	"github.com/vextryl/vexbot/internal/discord/member"
@@ -18,16 +19,19 @@ import (
 )
 
 const (
-	stopModal = "finish-recording"
+	stopModal      = "finish-recording"
+	stopChoice     = "output"
+	transcriptOnly = "transcript"
+	withSummary    = "summary"
 )
 
 // NewModals registers the recording modal handlers for this bot instance.
-func NewModals(ctx context.Context, client *bot.Client, sessions *session.Manager, uploadLimit int64, failures *dave.DecryptFailureCounter, logger *slog.Logger) *Modals {
+func NewModals(ctx context.Context, client *bot.Client, sessions *session.Manager, uploadLimit int64, summarizer cortex.Summarizer, failures *dave.DecryptFailureCounter, logger *slog.Logger) *Modals {
 	return &Modals{
 		pending: make(map[string]pendingModal),
 		handlers: map[string]func(*events.ModalSubmitInteractionCreate, any){
 			stopModal: func(event *events.ModalSubmitInteractionCreate, state any) {
-				handleStopSubmit(ctx, event, state.(*session.Session), client, sessions, uploadLimit, failures, logger)
+				handleStopSubmit(ctx, event, state.(*session.Session), client, sessions, uploadLimit, summarizer, failures, logger)
 			},
 		},
 	}
@@ -68,22 +72,44 @@ func finishRecordingModal(id string) discord.ModalCreate {
 		Components: []discord.LayoutComponent{
 			discord.LabelComponent{
 				Label: "Recording output",
-				Component: discord.StringSelectMenuComponent{
-					CustomID: "output", Required: true,
-					Options: []discord.StringSelectMenuOption{{Value: "transcript", Label: "Transcript Only", Default: true}},
+				Component: discord.RadioGroupComponent{
+					CustomID: stopChoice, Required: true,
+					Options: []discord.RadioGroupOption{
+						{Value: transcriptOnly, Label: "Transcript Only", Default: true},
+						{Value: withSummary, Label: "Transcript + Summary"},
+					},
 				},
 			},
 		},
 	}
 }
 
+func stopSelection(data discord.ModalSubmitInteractionData) (summary, valid bool) {
+	var selected *string
+	for component := range data.AllComponents() {
+		input, ok := component.(discord.InteractiveComponent)
+		if !ok || input.GetCustomID() != stopChoice {
+			continue
+		}
+		group, ok := input.(discord.RadioGroupComponent)
+		if !ok || group.Value == nil || selected != nil {
+			return false, false
+		}
+		selected = group.Value
+	}
+	if selected == nil {
+		return false, false
+	}
+	return *selected == withSummary, *selected == transcriptOnly || *selected == withSummary
+}
+
 func rejectModal(event *events.ModalSubmitInteractionCreate, content string) {
 	_ = event.CreateMessage(discord.MessageCreate{Content: content, Flags: discord.MessageFlagEphemeral})
 }
 
-func handleStopSubmit(ctx context.Context, event *events.ModalSubmitInteractionCreate, active *session.Session, client *bot.Client, sessions *session.Manager, uploadLimit int64, failures *dave.DecryptFailureCounter, logger *slog.Logger) {
-	selection := event.Data.StringValues("output")
-	if len(selection) != 1 || selection[0] != "transcript" {
+func handleStopSubmit(ctx context.Context, event *events.ModalSubmitInteractionCreate, active *session.Session, client *bot.Client, sessions *session.Manager, uploadLimit int64, summarizer cortex.Summarizer, failures *dave.DecryptFailureCounter, logger *slog.Logger) {
+	summary, valid := stopSelection(event.Data)
+	if !valid {
 		rejectModal(event, "Choose a recording output by running /stop again.")
 		return
 	}
@@ -94,7 +120,7 @@ func handleStopSubmit(ctx context.Context, event *events.ModalSubmitInteractionC
 		return
 	}
 	release := sessions.ProtectDirectory(active.RecorderDirectory())
-	go processStop(ctx, finish, release, guildID, userID, event.Channel().ID(), client, sessions, uploadLimit, failures, logger)
+	go processStop(ctx, finish, release, guildID, userID, event.Channel().ID(), client, sessions, uploadLimit, summary, summarizer, failures, logger)
 	if err := event.CreateMessage(discord.MessageCreate{
 		Content: "Stopping the recording. Check the original recording channel for the transcript.",
 		Flags:   discord.MessageFlagEphemeral,
@@ -103,7 +129,7 @@ func handleStopSubmit(ctx context.Context, event *events.ModalSubmitInteractionC
 	}
 }
 
-func processStop(ctx context.Context, finish func(context.Context) (session.StoppedRecording, error), release func(), guildID, userID, commandChannelID snowflake.ID, client *bot.Client, sessions *session.Manager, uploadLimit int64, failures *dave.DecryptFailureCounter, logger *slog.Logger) {
+func processStop(ctx context.Context, finish func(context.Context) (session.StoppedRecording, error), release func(), guildID, userID, commandChannelID snowflake.ID, client *bot.Client, sessions *session.Manager, uploadLimit int64, summarize bool, summarizer cortex.Summarizer, failures *dave.DecryptFailureCounter, logger *slog.Logger) {
 	sendStatus := func(channelID snowflake.ID, message string) {
 		if _, err := client.Rest.CreateMessage(channelID, discord.MessageCreate{Content: message}); err != nil {
 			logError(logger, "reporting recording status", "channel_id", channelID, "err", err)
@@ -155,9 +181,15 @@ func processStop(ctx context.Context, finish func(context.Context) (session.Stop
 	dave.LogRecordingSummary(logger, failures, guildID, stoppedRecording.Directory)
 	if job, started := sessions.StartTranscription(stoppedRecording); started {
 		uploader := delivery.NewUploader(client.Rest, uploadLimit)
+		var recap func(string)
+		if summarize {
+			recap = func(path string) {
+				uploader.DeliverSummary(ctx, summarizer, stoppedRecording.TranscriptChannelID, userID, path, logger)
+			}
+		}
 		delivery.StartTranscriptDelivery(
 			job, guildID, stoppedRecording.TranscriptChannelID, userID,
-			delivery.NewTranscriptStatus(client.Rest, uploadLimit), uploader, logger, delivery.TranscriptCallbacks{Done: release},
+			delivery.NewTranscriptStatus(client.Rest, uploadLimit), uploader, logger, delivery.TranscriptCallbacks{AfterTranscript: recap, Done: release},
 		)
 		return
 	}

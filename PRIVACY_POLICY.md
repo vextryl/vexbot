@@ -68,7 +68,11 @@ to separate retention practices.
 VexBot shares information only as needed to provide its features:
 
 - with Discord, when VexBot sends messages, status updates, or transcripts to a
-  Discord channel;
+  Discord channel, including any requested AI recap;
+- with the operator-configured private AI endpoint when the recording owner
+  requests a recap. The request includes the completed transcript, including
+  available speaker names and timestamps. The endpoint operator controls its
+  own processing and retention;
 - with the server operator and people who have access to the Discord channels,
   host storage, or backups configured by that operator;
 - with service providers used by an operator to host, secure, or maintain an

@@ -99,7 +99,7 @@ func Run() {
 	// sequence below has finalized any active recording files.
 	defer client.Close(context.Background())
 
-	modals := command.NewModals(runContext, client, sessions, config.uploadLimit, daveFailures, logger)
+	modals := command.NewModals(runContext, client, sessions, config.uploadLimit, config.summarizer, daveFailures, logger)
 
 	// add event listeners
 	client.AddEventListeners(
