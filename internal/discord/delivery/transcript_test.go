@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disgoorg/disgo/discord"
 	"github.com/disgoorg/snowflake/v2"
 	"github.com/vextryl/vexbot/internal/session"
 )
@@ -14,7 +15,7 @@ import (
 func TestUploadCompletedTranscriptUploadsSuccessfulResult(t *testing.T) {
 	completion := make(chan session.TranscriptionResult, 1)
 	uploader := &testTranscriptUploader{called: make(chan struct{}, 1)}
-	uploadCompletedTranscript(completion, 1, 2, 3, uploader, nil)
+	uploadCompletedTranscript(completion, 1, 2, 3, uploader, nil, TranscriptCallbacks{})
 
 	completion <- session.TranscriptionResult{
 		TranscriptPath: "recordings/session/transcript.txt",
@@ -35,7 +36,7 @@ func TestUploadCompletedTranscriptLogsTranscriptionFailure(t *testing.T) {
 	completion := make(chan session.TranscriptionResult, 1)
 	uploader := &testTranscriptUploader{called: make(chan struct{}, 1)}
 	logs := newTestLogCapture()
-	uploadCompletedTranscript(completion, 1, 2, 3, uploader, slog.New(logs))
+	uploadCompletedTranscript(completion, 1, 2, 3, uploader, slog.New(logs), TranscriptCallbacks{})
 
 	completion <- session.TranscriptionResult{Err: errors.New("Whisper failed")}
 
@@ -55,7 +56,7 @@ func TestUploadCompletedTranscriptLogsDeliveryFailure(t *testing.T) {
 	completion := make(chan session.TranscriptionResult, 1)
 	uploader := &testTranscriptUploader{err: want, called: make(chan struct{}, 1)}
 	logs := newTestLogCapture()
-	uploadCompletedTranscript(completion, 1, 2, 3, uploader, slog.New(logs))
+	uploadCompletedTranscript(completion, 1, 2, 3, uploader, slog.New(logs), TranscriptCallbacks{})
 
 	completion <- session.TranscriptionResult{TranscriptPath: "recordings/session/transcript.txt"}
 	<-uploader.called
@@ -71,7 +72,7 @@ func TestDeliverTranscriptUpdatesStatusThenAttachesTranscript(t *testing.T) {
 	status := newTestTranscriptDeliveryStatus()
 	uploader := &testTranscriptUploader{called: make(chan struct{}, 1)}
 
-	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, uploader, nil)
+	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, uploader, nil, TranscriptCallbacks{})
 	progress <- session.TranscriptionProgress{Phase: session.TranscriptionPhaseTranscribing, CompletedTurns: 1, TotalTurns: 10, Percent: 10}
 	progress <- session.TranscriptionProgress{Phase: session.TranscriptionPhaseComplete, CompletedTurns: 10, TotalTurns: 10, Percent: 100}
 	close(progress)
@@ -101,7 +102,7 @@ func TestDeliverTranscriptReportsTranscriptionFailureInStatus(t *testing.T) {
 	status := newTestTranscriptDeliveryStatus()
 	logs := newTestLogCapture()
 
-	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, &testTranscriptUploader{called: make(chan struct{}, 1)}, slog.New(logs))
+	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, &testTranscriptUploader{called: make(chan struct{}, 1)}, slog.New(logs), TranscriptCallbacks{})
 	progress <- session.TranscriptionProgress{Phase: session.TranscriptionPhaseFailed}
 	close(progress)
 	completion <- session.TranscriptionResult{Err: errors.New("Whisper failed")}
@@ -124,7 +125,7 @@ func TestDeliverTranscriptReportsAttachmentFailureInStatus(t *testing.T) {
 	status.completeErr = errors.New("missing Attach Files permission")
 	logs := newTestLogCapture()
 
-	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, &testTranscriptUploader{called: make(chan struct{}, 1)}, slog.New(logs))
+	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, &testTranscriptUploader{called: make(chan struct{}, 1)}, slog.New(logs), TranscriptCallbacks{})
 	progress <- session.TranscriptionProgress{Phase: session.TranscriptionPhaseComplete, Percent: 100}
 	close(progress)
 	completion <- session.TranscriptionResult{TranscriptPath: "recordings/session/transcript.txt"}
@@ -147,7 +148,7 @@ func TestDeliverTranscriptReportsOversizedTranscriptInStatus(t *testing.T) {
 	status.completeErr = &AttachmentTooLargeError{SizeBytes: 9, LimitBytes: 8}
 	logs := newTestLogCapture()
 
-	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, &testTranscriptUploader{called: make(chan struct{}, 1)}, slog.New(logs))
+	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, &testTranscriptUploader{called: make(chan struct{}, 1)}, slog.New(logs), TranscriptCallbacks{})
 	progress <- session.TranscriptionProgress{Phase: session.TranscriptionPhaseComplete, Percent: 100}
 	close(progress)
 	completion <- session.TranscriptionResult{TranscriptPath: "recordings/session/transcript.txt"}
@@ -178,7 +179,7 @@ func TestDeliverTranscriptFallsBackWhenStatusCreationFails(t *testing.T) {
 	status.createErr = errors.New("missing Send Messages permission")
 	uploader := &testTranscriptUploader{called: make(chan struct{}, 1)}
 
-	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, uploader, nil)
+	deliverTranscript(session.TranscriptionJob{Progress: progress, Completion: completion}, 1, 2, 3, status, uploader, nil, TranscriptCallbacks{})
 	completion <- session.TranscriptionResult{TranscriptPath: "recordings/session/transcript.txt", LineCount: 12}
 	close(completion)
 
@@ -231,9 +232,9 @@ func (s *testTranscriptDeliveryStatus) Update(_ snowflake.ID, _ snowflake.ID, up
 	return nil
 }
 
-func (s *testTranscriptDeliveryStatus) Complete(_ snowflake.ID, _ snowflake.ID, recipientID snowflake.ID, attachment Attachment, content string) error {
+func (s *testTranscriptDeliveryStatus) Complete(channelID, messageID, recipientID snowflake.ID, attachment Attachment, content string) (*discord.Message, error) {
 	s.events <- testTranscriptDeliveryEvent{kind: "complete", recipientID: recipientID, path: attachment.Path, content: content}
-	return s.completeErr
+	return &discord.Message{ID: messageID, ChannelID: channelID, Content: content, Attachments: []discord.Attachment{{ID: 123}}}, s.completeErr
 }
 
 func (s *testTranscriptDeliveryStatus) waitForEvents(t *testing.T, count int) []testTranscriptDeliveryEvent {
@@ -250,13 +251,13 @@ func (s *testTranscriptDeliveryStatus) waitForEvents(t *testing.T, count int) []
 	return events
 }
 
-func (u *testTranscriptUploader) Upload(channelID, recipientID snowflake.ID, attachment Attachment, content string) error {
+func (u *testTranscriptUploader) Upload(channelID, recipientID snowflake.ID, attachment Attachment, content string) (*discord.Message, error) {
 	u.channelID = channelID
 	u.recipientID = recipientID
 	u.attachment = attachment
 	u.content = content
 	u.called <- struct{}{}
-	return u.err
+	return &discord.Message{ID: 99, ChannelID: channelID, Content: content, Attachments: []discord.Attachment{{ID: 123}}}, u.err
 }
 
 type testLogCapture struct {
@@ -286,5 +287,35 @@ func (h *testLogCapture) next(t *testing.T) slog.Record {
 	case <-time.After(time.Second):
 		t.Fatal("expected log record")
 		return slog.Record{}
+	}
+}
+
+func (u *testTranscriptUploader) Notify(snowflake.ID, snowflake.ID, string) error {
+	return nil
+}
+
+func TestStandaloneTranscriptUploadAnnouncesRequestedSummary(t *testing.T) {
+	completion := make(chan session.TranscriptionResult, 1)
+	completion <- session.TranscriptionResult{TranscriptPath: "recordings/session/transcript.txt", LineCount: 8}
+	close(completion)
+	uploader := &testTranscriptUploader{called: make(chan struct{}, 1)}
+	done := make(chan struct{})
+	uploadCompletedTranscript(completion, 1, 2, 3, uploader, nil, TranscriptCallbacks{
+		AfterTranscript: func(_ string, message *discord.Message) {
+			if message.ID != 99 || message.ChannelID != 2 {
+				t.Error("summary did not receive the fallback upload message")
+			}
+		},
+		Done: func() { close(done) },
+	})
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("transcript delivery did not finish")
+	}
+	const want = "<@3> - here is your final transcript - 8 line(s).\nSession summary is being generated and will be attached to this message when processing is complete."
+	if uploader.content != want {
+		t.Fatalf("transcript upload message = %q, want %q", uploader.content, want)
 	}
 }

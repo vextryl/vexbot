@@ -110,6 +110,30 @@ and the [VexBot environment reference](../README.md#local-transcription-setup).
 The container runs as UID/GID 10001 and needs write access to the existing
 named volume and read access to the Whisper files.
 
+## Optional private AI endpoint
+
+For a recap-enabled deployment, set `CORTEX_URL` to the full internal endpoint
+URL in the existing protected application `.env`, and ensure Compose passes
+`CORTEX_URL`, `CORTEX_MODEL`, and any optional settings into the container.
+Confirm the port, route, model, and authentication with the Cortex operator.
+The address must be reachable from inside the VexBot container. Keep the
+endpoint private and restrict access to transcript content and any bearer token.
+
+The VexBot client supports an OpenAI-compatible, non-streaming Chat Completions
+POST with `model` and `messages`. It expects
+`choices[0].message.content` and `choices[0].finish_reason` equal to `stop`.
+The VexBot repository has no verified VM105 Cortex API contract. Leave
+`CORTEX_URL` empty until the endpoint and transcript handling are confirmed.
+
+Automated tests use mocked Discord interactions and a local HTTP server. In an
+authorized test guild, open and dismiss `/stop` and confirm `/status` still
+shows a recording. Submit a transcript-only recording and verify the attachment
+appears in the original text channel. Then use a consented test recording to
+verify that Cortex receives the full transcript and that the recap is added
+to the Discord message that already holds the transcript. Repeat with an
+unavailable endpoint and confirm the same message keeps the transcript and
+shows the recap failure.
+
 ## Deploy a selected image
 
 1. Choose either a published RC or a stable release and copy its exact

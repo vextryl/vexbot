@@ -99,12 +99,15 @@ func Run() {
 	// sequence below has finalized any active recording files.
 	defer client.Close(context.Background())
 
+	modals := command.NewModals(runContext, client, sessions, config.uploadLimit, config.summarizer, daveFailures, logger)
+
 	// add event listeners
 	client.AddEventListeners(
 		&events.ListenerAdapter{
 			OnApplicationCommandInteraction: func(event *events.ApplicationCommandInteractionCreate) {
-				command.HandleApplicationCommandInteraction(runContext, event, client, voiceManager, sessions, config.retentionCount, config.uploadLimit, daveFailures, logger)
+				command.HandleApplicationCommandInteraction(runContext, event, client, voiceManager, sessions, config.retentionCount, modals, daveFailures, logger)
 			},
+			OnModalSubmit: modals.Handle,
 			OnGuildVoiceStateUpdate: func(event *events.GuildVoiceStateUpdate) {
 				attributes := []any{
 					slog.String("guild_id", event.VoiceState.GuildID.String()),

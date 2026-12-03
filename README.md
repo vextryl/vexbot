@@ -24,8 +24,9 @@ VexBot registers four guild commands:
 
 - `/ping` checks that the bot is responding.
 - `/join` joins the caller's current voice channel and begins recording.
-- `/stop` stops the recording, leaves the channel, and begins local
-  transcription when Whisper is configured.
+- `/stop` opens **Finish Recording** for the recording owner. Submit the form
+  to stop, leave voice, and start local transcription when Whisper is configured.
+  Dismissing the form leaves the recording running. Transcript Only is the default.
 - `/status` reports whether VexBot is connecting or recording in the server.
 
 ## Releases and deployment
@@ -69,6 +70,31 @@ conservative VexBot safety limit, not a claim about Discord's current limits;
 set `DISCORD_TRANSCRIPT_UPLOAD_LIMIT_BYTES` explicitly for the server/account
 where the bot runs. Oversized transcripts remain in local recording storage and
 VexBot reports the delivery failure without exposing local paths in Discord.
+
+## Optional AI session recap
+
+Select **Transcript + Summary** to request a chronological recap in plain paragraphs.
+VexBot uploads the transcript first in the channel where recording started.
+It then sends the completed transcript to the configured local AI server and
+adds `summary-recap.md` to the same Discord message when the recap is ready.
+The transcript is the authoritative record.
+VexBot generates the recap attachment in memory.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `CORTEX_URL` | To enable recaps | Full HTTP(S) URL of the private OpenAI-compatible Chat Completions endpoint. Leave empty to disable recap generation. |
+| `CORTEX_MODEL` | With `CORTEX_URL` | Model name supplied by the endpoint operator. |
+| `CORTEX_API_KEY` | If required by the endpoint | Bearer token. Store it in the protected app environment. |
+| `CORTEX_TIMEOUT` | No | Total HTTP request timeout as a Go duration. Defaults to `2m`. |
+
+The summary request includes the transcript's speaker names, timestamps, and
+spoken content. Use a trusted private endpoint and verify its data retention
+settings. Use HTTPS when available, especially with a bearer token.
+There is a 256 KiB limit for the full input transcript and a separate 256 KiB
+limit for the response. VexBot processes up to two Cortex requests at once and
+reports excess work as busy. Failed requests are reported without an automatic
+retry. The endpoint's model may have a smaller context limit, in which case
+VexBot reports a summary failure and the transcript remains available.
 
 ## Recording output
 

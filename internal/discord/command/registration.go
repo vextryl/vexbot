@@ -21,7 +21,7 @@ var joinCommand = discord.SlashCommandCreate{
 
 var stopCommand = discord.SlashCommandCreate{
 	Name:        "stop",
-	Description: "Stop recording and leave the voice channel",
+	Description: "Choose how to finish the recording",
 }
 
 var statusCommand = discord.SlashCommandCreate{

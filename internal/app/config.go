@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/disgoorg/snowflake/v2"
+	"github.com/vextryl/vexbot/internal/cortex"
 	"github.com/vextryl/vexbot/internal/discord/auth"
 	"github.com/vextryl/vexbot/internal/discord/delivery"
 	"github.com/vextryl/vexbot/internal/recording"
@@ -27,6 +29,7 @@ type startupConfig struct {
 	retentionCount int
 	uploadLimit    int64
 	transcriber    whisper.Transcriber
+	summarizer     cortex.Summarizer
 }
 
 type configDependencies struct {
@@ -88,6 +91,24 @@ func validateStartupConfig(getenv func(string) string, dependencies configDepend
 			validationErrors = append(validationErrors, fmt.Errorf("configure local transcription: %w", err))
 		} else {
 			config.transcriber = transcriber
+		}
+	}
+
+	if endpoint := strings.TrimSpace(getenv("CORTEX_URL")); endpoint != "" {
+		timeout := cortex.DefaultTimeout
+		if raw := strings.TrimSpace(getenv("CORTEX_TIMEOUT")); raw != "" {
+			parsed, err := time.ParseDuration(raw)
+			if err != nil || parsed <= 0 {
+				validationErrors = append(validationErrors, errors.New("CORTEX_TIMEOUT must be a positive Go duration"))
+			} else {
+				timeout = parsed
+			}
+		}
+		summarizer, err := cortex.NewClient(endpoint, strings.TrimSpace(getenv("CORTEX_MODEL")), strings.TrimSpace(getenv("CORTEX_API_KEY")), timeout)
+		if err != nil {
+			validationErrors = append(validationErrors, err)
+		} else {
+			config.summarizer = summarizer
 		}
 	}
 

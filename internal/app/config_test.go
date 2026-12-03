@@ -175,3 +175,34 @@ func writeTestModel(t *testing.T) string {
 	}
 	return path
 }
+
+func TestStartupConfigEnablesSummaryFromEnvironment(t *testing.T) {
+	env := map[string]string{
+		discordTokenEnv:   "MTIz.NA.signature",
+		discordGuildIDEnv: "456",
+	}
+	config, err := validateStartupConfig(testEnvironment(env), testConfigDependencies(t, ""))
+	if err != nil || config.summarizer != nil {
+		t.Fatalf("unset Cortex config: enabled = %v, err = %v", config.summarizer != nil, err)
+	}
+
+	env["CORTEX_URL"] = "https://cortex.example.test/private/completions"
+	env["CORTEX_MODEL"] = "local-model"
+	env["CORTEX_TIMEOUT"] = "30s"
+	config, err = validateStartupConfig(testEnvironment(env), testConfigDependencies(t, ""))
+	if err != nil || config.summarizer == nil {
+		t.Fatalf("configured Cortex: enabled = %v, err = %v", config.summarizer != nil, err)
+	}
+}
+
+func TestStartupConfigRejectsInvalidSummarySettingsWithoutEchoingCredentials(t *testing.T) {
+	_, err := validateStartupConfig(testEnvironment(map[string]string{
+		discordTokenEnv:   "MTIz.NA.signature",
+		discordGuildIDEnv: "456",
+		"CORTEX_URL":      "https://user:secret@cortex.example.test/completions",
+		"CORTEX_TIMEOUT":  "-1s",
+	}), testConfigDependencies(t, ""))
+	if err == nil || !strings.Contains(err.Error(), "CORTEX_URL") || !strings.Contains(err.Error(), "CORTEX_TIMEOUT") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("unexpected validation output: %v", err)
+	}
+}
